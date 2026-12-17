@@ -5,6 +5,8 @@ local function main(pluginDir, entryFile, checkPath)
         'Usage: lua run.lua "<plugin directory>" "<entry file>" "<check.lua>"')
     assert(entryFile:match("^[%w_.%-]+%.lua$"), "Use a Lua filename from the plugin directory")
 
+    local runnerDir = arg[0]:match("^(.*[/\\])") or "./"
+    local mock = dofile(runnerDir .. "harness/lr_stubs.lua")
     local runs = 0
     local function runEntry(sdk)
         assert(type(sdk) == "table", "Provide the simulated Lightroom modules as a table")
@@ -71,7 +73,7 @@ local function main(pluginDir, entryFile, checkPath)
     assert(checkChunk, checkError)
     local check = checkChunk()
     assert(type(check) == "function", "The consumer check must return a function accepting runEntry")
-    check(runEntry)
+    check(runEntry, mock)
     assert(runs > 0, "The consumer check did not complete a plugin entry point")
     print("PASS: consumer check (" .. runs .. " plugin entry run(s))")
 end

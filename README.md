@@ -1,6 +1,6 @@
 # Lightroom Plugin Lab
 
-Use this lab to check small Lightroom Classic Lua plugins offline. Start with a task you want to do in Lightroom or bring an existing plugin.
+Test Lightroom Classic plugins offline with the [shared Lightroom SDK harness](harness/lr_stubs.lua). It simulates the catalog, photos, selections, dialogs, file paths, tasks, and catalog access rules. The runner in [run.lua](run.lua) loads a plugin's menu script against that harness.
 
 ## I have a Lightroom task
 
