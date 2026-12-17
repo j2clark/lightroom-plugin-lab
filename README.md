@@ -1,6 +1,9 @@
 # Lightroom Plugin Lab
 
-Test Lightroom Classic plugins offline with the [shared Lightroom SDK harness](harness/lr_stubs.lua). It simulates the catalog, photos, selections, dialogs, file paths, tasks, and catalog access rules. The runner in [run.lua](run.lua) loads a plugin's menu script against that harness.
+Test Lightroom Classic plugins with the [shared Lightroom SDK harness](harness/lr_stubs.lua).
+
+- **Run an offline test.** Your Lua check creates a simulated catalog in memory. Use made-up photo names, set their starting metadata and selection, and run the plugin in a terminal. Lua and the lab are all you need for the [first runnable check](QUICKSTART.md#try-it-with-a-minimal-plugin).
+- **Test in Lightroom itself.** Use a new Lightroom catalog with copies of a few photos. Follow the [live catalog setup](QUICKSTART.md#set-up-a-catalog-for-a-live-lightroom-test) to create it, import the copies, and load the plugin.
 
 ## Why a harness?
 
