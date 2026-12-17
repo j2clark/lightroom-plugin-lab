@@ -1,0 +1,29 @@
+# How we test Lightroom Classic plugins
+
+## Why use a harness?
+
+The harness lets you run the plugin's real menu script against a catalog you can set up in a few lines of Lua. Every run can start with the same photos, metadata, and selection. You can make the next operation fail on purpose and check what the plugin does. That's useful when a bug takes several steps to reproduce in Lightroom or when an agent needs to rerun a check after each change.
+
+Testing directly in Lightroom is how we verify Adobe's behavior. It needs the app, a known catalog and selection, and a way to reset the starting state. An action that removes and re-imports photos can also change catalog records. Use the harness for repeated checks against synthetic data. Use Lightroom with a disposable catalog and disposable files for the behavior that depends on the app.
+
+## What the harness can tell you
+
+| Area | What you can check offline | What to verify in Lightroom |
+| --- | --- | --- |
+| Plugin entry and modules | Run a menu script with Lua 5.1, load its Lua helpers, check SDK imports, and catch selected unavailable calls such as `os.getenv()`. | Installation and menu wiring, the actual SDK and Lua behavior for the Lightroom version you support, and any features the runner does not model. |
+| Catalog, selection, and stacks | Seed photos, select them, check how buried photos are handled, and inspect calls to remove or re-add catalog records. Check which JPEG was passed as stack leader, the requested placement, and the sequence of calls. | The visible selection and stack order, catalog persistence, metadata and collection membership after re-import, and whether the source files survive. |
+| Photo metadata and keywords | Check supported values such as rating, pick status, color label, and keyword add or remove operations. | Other metadata fields, sidecar writes, develop settings, and app-specific effects such as metadata retention. |
+| Catalog access and tasks | Check simulated read and write access rules, optional photo-reference checks, and task results. Async tasks run synchronously in the mock. | Scheduling, concurrent activity, UI timing, real task cancellation, and behavior across Lightroom versions. |
+| Dialogs, files, and external commands | Record messages and confirmation requests, choose responses, simulate file existence, and verify the command a plugin asks Lightroom to run. | Real dialog layout and interaction, filesystem permissions and changes, external process execution, thumbnail generation, exports, and image rendering. |
+
+Coverage depends on the fixture and what it checks. For example, the mock records the position passed to `catalog:addPhoto`. It leaves the resulting visible stack order to Lightroom. Some stubs deliberately do less than the real API. The file move stub currently returns success without moving anything in the simulated file list.
+
+## Add or repair a behavior
+
+1. **Make the difference reproducible.** Capture the smallest case that shows the behavior and the outcome the plugin relies on. For an SDK behavior, use the reference for the target Lightroom version and, where necessary, a repeatable check in an authorized disposable catalog. Record the app version, OS, initial catalog state, call, return value or error, and observed changes.
+2. **Choose where the change belongs.** If one plugin needs a scenario, start by configuring its fixture with `mock.createPhoto` and `mock.createEnvironment`. You can override one SDK module on that environment before calling `runEntry(env)`. Keep a plugin's own fixture and expectations in its project. If an SDK behavior is generally applicable and verified, implement it in [the shared mock](harness/lr_stubs.lua).
+3. **Add a check that fails first.** Exercise the actual plugin entry when the outcome depends on its workflow. For a shared mock change, also check the SDK call directly, including the return value, state change, or failure the caller depends on. If you're repairing file move behavior, for example, assert that the source disappears and the destination appears. A success return by itself would miss the current gap.
+4. **Wire it into the normal entry point.** Extend the existing mock constructor for that SDK module. For a new module, expose it in `createEnvironment` and check whether callers of `createImportFunction` also need it. Preserve the behavior other fixtures depend on. A new failure scenario should be explicit so ordinary fixtures keep their current defaults.
+5. **Rerun and record the result.** Run the new check, the [HDR example](examples/hdr/README.md), and any existing checks that use the changed behavior. Update this coverage table when its claims change. If the real behavior is still uncertain, carry that question into the live test and report it separately from the offline result.
+
+When filing a harness bug, include the smallest fixture, the command, the expected and actual results, and the lab revision. If the problem is a mismatch with Lightroom, include the Lightroom version and the observation or SDK reference that shows the difference. [Agent guide](AGENT_GUIDE.md)

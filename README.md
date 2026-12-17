@@ -2,6 +2,12 @@
 
 Test Lightroom Classic plugins offline with the [shared Lightroom SDK harness](harness/lr_stubs.lua). It simulates the catalog, photos, selections, dialogs, file paths, tasks, and catalog access rules. The runner in [run.lua](run.lua) loads a plugin's menu script against that harness.
 
+## Why a harness?
+
+Run the plugin against a small synthetic catalog you can recreate in seconds. That makes it practical to check the same selection, catalog changes, and failure cases after each edit. Open Lightroom for the checks only the app can answer, such as what happens to the real stack order and metadata after re-import.
+
+[Testing philosophy, coverage, and how to extend the harness](TESTING.md)
+
 ## I have a Lightroom task
 
 Copy this prompt and replace the bracketed task description. Give it to a coding agent that can work with local files and run terminal commands.

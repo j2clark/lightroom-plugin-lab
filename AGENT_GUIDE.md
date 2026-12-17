@@ -6,6 +6,8 @@
 4. Treat differences between the simulator and Lightroom as gaps to verify. The lab runs ordinary Lua in-process and is for code you trust. It supports plugin-local Lua modules and explicit SDK simulations. Its runtime omits host-only calls such as `os.getenv` and `os.execute`. For a needed filesystem location, look for the relevant Lightroom path API and verify it for the target platform.
 5. Report what you checked and the observed result. List any outstanding live checks. Get permission before using a disposable test catalog. Catalog operations such as removing and re-adding photos require checking selection, membership, order, and metadata in Lightroom.
 
+See [how we test Lightroom Classic plugins](TESTING.md) for coverage, live checks, and how to extend or repair the mock.
+
 ## Write a consumer check
 
 The check file returns a function. The runner passes it `runEntry` and the [shared Lightroom SDK mock](harness/lr_stubs.lua). Call `mock.createEnvironment` to build a fresh catalog and simulated SDK modules. Pass that environment to `runEntry` and assert something observable about the real entry.
