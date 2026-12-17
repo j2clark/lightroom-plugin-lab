@@ -10,7 +10,7 @@ Run the plugin against a small synthetic catalog you can recreate in seconds. Th
 
 ## I have a Lightroom task
 
-Copy this prompt and replace the bracketed task description. Give it to a coding agent that can work with local files and run terminal commands.
+Copy this prompt and replace the bracketed task description. Give it to a coding agent that can work with local files and run terminal commands. Open the [agent guide](AGENT_GUIDE.md) directly if you have a local checkout.
 
 > I use Lightroom Classic and want to [describe what you want to happen]. Follow this guide: https://github.com/j2clark/lightroom-plugin-lab/blob/main/AGENT_GUIDE.md First check whether Lightroom already does this. If it needs a plugin, build and test it in a separate project folder. Tell me what the plugin would change in my catalog, what you checked offline, and what still needs checking in Lightroom. Ask me before touching any catalog.
 
@@ -22,6 +22,8 @@ Use Lua 5.1 and run the lab with the plugin directory, the Lightroom entry filen
 lua "/path/to/lightroom-plugin-lab/run.lua" "/path/to/MyPlugin.lrplugin" "Run.lua" "/path/to/tests/check.lua"
 ```
 
-Use the entry that `Info.lua` lists for the action you want to exercise. The runner reports the entry it loaded and exits with a nonzero status on errors or failed assertions. The [agent guide](AGENT_GUIDE.md) shows how to write a check.
+[Start with the harness quickstart](QUICKSTART.md) to find your plugin's entry script, set up a simulated catalog, and write and run a check.
 
-Try the [HDR stacking walkthrough](examples/hdr/README.md) to see a runnable example with a simulated catalog.
+## Examples
+
+[HDR stacking walkthrough](examples/hdr/README.md)

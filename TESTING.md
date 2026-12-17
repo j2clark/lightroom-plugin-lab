@@ -2,7 +2,7 @@
 
 ## Why use a harness?
 
-The harness lets you run the plugin's real menu script against a catalog you can set up in a few lines of Lua. Every run can start with the same photos, metadata, and selection. You can make the next operation fail on purpose and check what the plugin does. That's useful when a bug takes several steps to reproduce in Lightroom or when an agent needs to rerun a check after each change.
+The harness lets you run the plugin's real menu script against a catalog you can set up in a few lines of Lua. Every run can start with the same photos, metadata, and selection. The [harness quickstart](QUICKSTART.md) shows the setup, command, and expected result from scratch. You can make the next operation fail on purpose and check what the plugin does. That's useful when a bug takes several steps to reproduce in Lightroom or when an agent needs to rerun a check after each change.
 
 Testing directly in Lightroom is how we verify Adobe's behavior. It needs the app, a known catalog and selection, and a way to reset the starting state. An action that removes and re-imports photos can also change catalog records. Use the harness for repeated checks against synthetic data. Use Lightroom with a disposable catalog and disposable files for the behavior that depends on the app.
 
