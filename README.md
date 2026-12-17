@@ -2,9 +2,9 @@
 
 Run Lightroom Classic plugin code against a simulated catalog. The **harness** is the Lua runner and the shared mock Lightroom SDK it uses.
 
-- **Try an offline test.** Download the lab, get Lua 5.1, and run the included photo rating check. The check creates its own test catalog in memory. [Download and run your first test](QUICKSTART.md#get-the-lab-and-lua-51)
+- **Try an offline test.** Download the lab and run the included photo rating check in Docker. Lua 5.1 runs inside the container. The check creates its own test catalog in memory. [Download and run your first test](QUICKSTART.md#get-the-lab)
 - **Test in Lightroom itself.** Create a disposable catalog and import copies of a few photos. [Live catalog setup](QUICKSTART.md#set-up-a-catalog-for-a-live-lightroom-test)
-- **Fix or extend the harness.** Start with the testing guide and the mock API. [Testing and coverage](TESTING.md) · [Mock and runner reference](MOCK_REFERENCE.md)
+- **Fix or extend the harness.** Start with the testing guide and the mock API. [Lua standards](LUA_STANDARDS.md) · [Testing and coverage](TESTING.md) · [Mock and runner reference](MOCK_REFERENCE.md)
 
 ## Why a harness?
 
@@ -12,7 +12,7 @@ A small synthetic catalog can be recreated for every run. That makes it practica
 
 ## Give an agent a Lightroom task
 
-Give the agent access to the lab and a folder where it can create the plugin. It may ask to download the lab, install Lua 5.1, or run Lua commands. It should explain what it needs before touching a real catalog.
+Give the agent access to the lab and a folder where it can create the plugin. It may ask to download the lab or run a Docker command. It should explain what it needs before touching a real catalog.
 
 Copy this prompt and replace the bracketed task description:
 

@@ -13,7 +13,7 @@ Testing directly in Lightroom is how we verify Adobe's behavior. It needs the ap
 | Plugin entry and modules | Run a menu script with Lua 5.1, load its Lua helpers, check SDK imports, and catch selected unavailable calls such as `os.getenv()`. | Installation and menu wiring, the actual SDK and Lua behavior for the Lightroom version you support, and any features the runner does not model. |
 | Catalog, selection, and stacks | Seed photos, select them, check how buried photos are handled, and inspect calls to remove or re-add catalog records. Check which JPEG was passed as stack leader, the requested placement, and the sequence of calls. | The visible selection and stack order, catalog persistence, metadata and collection membership after re-import, and whether the source files survive. |
 | Photo metadata and keywords | Check supported values such as rating, pick status, color label, and keyword add or remove operations. | Other metadata fields, sidecar writes, develop settings, and app-specific effects such as metadata retention. |
-| Catalog access and tasks | Check simulated read and write access rules, optional photo-reference checks, and task results. Async tasks run synchronously in the mock. Polling tasks can [stop at the tenth sleep](MOCK_REFERENCE.md#task-timing), so assert the expected final effect. | Scheduling, concurrent activity, UI timing, real task cancellation, and behavior across Lightroom versions. |
+| Catalog access and tasks | Check simulated read and write access rules, optional photo-reference checks, and task results. Follow the [Lightroom catalog access standard](LUA_STANDARDS.md#catalog-and-photo-access) when the mock allows a different behavior. Async tasks run synchronously in the mock. Polling tasks can [stop at the tenth sleep](MOCK_REFERENCE.md#task-timing), so assert the expected final effect. | Scheduling, concurrent activity, UI timing, real task cancellation, and behavior across Lightroom versions. |
 | Dialogs, files, and external commands | Record messages and confirmation requests, choose responses, simulate file existence, and verify the command a plugin asks Lightroom to run. | Real dialog layout and interaction, filesystem permissions and changes, external process execution, thumbnail generation, exports, and image rendering. |
 
 Coverage depends on the fixture and what it checks. For example, the mock records the position passed to `catalog:addPhoto`. It leaves the resulting visible stack order to Lightroom. Some stubs deliberately do less than the real API. The file move stub currently returns success without moving anything in the simulated file list.
@@ -30,7 +30,15 @@ When filing a harness bug, include the smallest fixture, the command, the expect
 
 ## Run a check against the mock itself
 
-Shared mock checks live in [tests/](tests/). Run this from the lab folder containing `run.lua`:
+Shared mock checks live in [tests/](tests/). Run this from the lab folder containing `run.lua`.
+
+From the lab folder, use Docker with Lua 5.1 inside the container:
+
+```text
+docker run --rm --mount "type=bind,source=${PWD},target=/lab,readonly" --workdir /lab alpine:3.22 sh -c "apk add --no-cache lua5.1 && exec lua5.1 tests/check_mock.lua"
+```
+
+With native Lua:
 
 ```text
 lua tests/check_mock.lua
@@ -40,4 +48,4 @@ It loads the shared mock with `dofile("harness/lr_stubs.lua")` and prints `PASS:
 
 ## Test the instructions with a first-time reader
 
-Give a Lightroom user the README without coaching. Watch where they stop while obtaining the lab and Lua, running the first check, and explaining the result of the intentional failure. Also try the agent handoff, and check that the reader understands the report and the request for permission before any catalog work. A separate Lightroom session can verify whether someone can create, reset, and then leave a disposable catalog. For contributor onboarding, ask a new reader to reproduce one mock issue using the direct check. Record the OS, lab revision, and where the reader needed help.
+Give a Lightroom user the README without coaching. Watch where they stop while obtaining the lab, starting Docker or finding an available Lua 5.1 runtime, running the first check, and explaining the result of the intentional failure. Also try the agent handoff, and check that the reader understands the report and the request for permission before any catalog work. A separate Lightroom session can verify whether someone can create, reset, and then leave a disposable catalog. For contributor onboarding, ask a new reader to reproduce one mock issue using the direct check. Record the OS, lab revision, and where the reader needed help.

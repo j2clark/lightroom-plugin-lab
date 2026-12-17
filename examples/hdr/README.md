@@ -1,8 +1,14 @@
 # Stack an example HDR bracket
 
-The lab example uses four synthetic photo records: `ridge-hdr.jpg` and `ridge-1.dng` through `ridge-3.dng`. The action keeps the existing JPEG as the leader. For each DNG it selects the source, removes the catalog entry, and re-adds the same path beneath the JPEG. The example handles one bracket at a time.
+The lab example uses four synthetic photo records: `ridge-hdr.jpg` and `ridge-1.dng` through `ridge-3.dng`. The action keeps the existing JPEG as the leader. For each DNG it selects the source, removes the catalog entry, and re-adds the same path beneath the JPEG. The example handles one bracket at a time. Each removal uses the selection command outside the write gate. The script verifies the source was removed, re-imports that source in a write gate, and then moves to the next one.
 
-From the lab directory:
+With Docker running, use this command from the lab folder:
+
+```text
+docker run --rm --mount "type=bind,source=${PWD},target=/lab,readonly" --workdir /lab alpine:3.22 sh -c "apk add --no-cache lua5.1 && exec lua5.1 run.lua examples/hdr/HdrExample.lrdevplugin Run.lua examples/hdr/check.lua"
+```
+
+With native Lua:
 
 ```text
 lua run.lua examples/hdr/HdrExample.lrdevplugin Run.lua examples/hdr/check.lua
