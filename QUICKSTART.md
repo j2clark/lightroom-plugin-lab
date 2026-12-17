@@ -1,96 +1,75 @@
 # Run a plugin with the harness
 
-You need Lua 5.1, a checkout of Lightroom Plugin Lab, and a separate folder for the plugin and its tests. Run `lua -v` to verify the version. If your executable is called `lua5.1`, use that name in the commands below.
+**Use code you trust.** The catalog and its photo records are simulated. The plugin and test code still run on your computer, where ordinary Lua file operations can read or change real files.
 
-For an offline harness test, the Lua check creates the simulated catalog for you. The photo names in the check are placeholders, and the catalog starts fresh each time the check creates an environment. You only make a real Lightroom catalog for a [live test](#set-up-a-catalog-for-a-live-lightroom-test).
+## Get the lab and Lua 5.1
 
-## Test an existing plugin
+1. Open the [GitHub repository](https://github.com/j2clark/lightroom-plugin-lab), select **Code > Download ZIP**, and extract it. For an existing local copy, skip the download. If Git is available, you can instead run `git clone https://github.com/j2clark/lightroom-plugin-lab.git`. During the private preview, the GitHub account you use needs repository access. [GitHub download instructions](https://docs.github.com/en/repositories/working-with-files/using-files/downloading-source-code-archives)
+2. Get Lua **5.1** for your computer. Use the matching launcher for the commands on this page.
 
-1. Find your action under `LrLibraryMenuItems` in the plugin's `Info.lua`. Use the filename in its `file` field as the entry script.
-2. Create a check file in your plugin project. The check returns a function that receives `runEntry` and the shared SDK mock. Make synthetic photos with `mock.createPhoto`, then pass the photos and selection to `mock.createEnvironment`. Call `runEntry(env)` and check what changed.
-3. Give the runner the plugin directory, entry filename, and path to your check. Use the full paths if you are running from another directory.
+| System | Install and verify |
+| --- | --- |
+| Windows (x64) | Extract the Lua 5.1.5 Windows x64 ZIP into a folder such as `C:\Tools\Lua51`. Keep the executable and its DLLs together. In PowerShell, run `& "C:\Tools\Lua51\lua5.1.exe" -v` and use that same launcher in place of `lua` below. [LuaBinaries 5.1.5 downloads](https://sourceforge.net/projects/luabinaries/files/5.1.5/Tools%20Executables/) |
+| macOS | With MacPorts installed, run `sudo port install lua51`, then `lua5.1 -v`. Use `lua5.1` in place of `lua` below. [MacPorts lua51](https://ports.macports.org/port/lua51/) |
+| Debian or Ubuntu | Run `sudo apt install lua5.1`, then `lua5.1 -v`. Use `lua5.1` in place of `lua` below. [Debian lua5.1 package](https://packages.debian.org/search?keywords=lua5.1) |
 
-```text
-lua "/path/to/lightroom-plugin-lab/run.lua" "/path/to/MyPlugin.lrplugin" "Run.lua" "/path/to/check.lua"
-```
+If you already have a `lua` command, run `lua -v`. The runner expects output beginning with `Lua 5.1`. An agent can help with installation if you tell it your operating system.
 
-The runner prints the entry it executed and a PASS line when the check succeeds. A loading error or failed assertion gives a nonzero exit code.
+## Run your first test
 
-## Try it with a minimal plugin
-
-This example gives the active photo three stars and checks that another catalog photo keeps its original rating. Create the three files below. The paths are relative to the same parent directory as the `lightroom-plugin-lab` checkout.
-
-### rating-example/RatePhoto.lrplugin/Info.lua
-
-```lua
-return {
-    LrSdkVersion = 14.3,
-    LrToolkitIdentifier = "org.lightroompluginlab.ratephoto",
-    LrPluginName = "Rate Photo Example",
-    LrLibraryMenuItems = { { title = "Give active photo three stars", file = "Run.lua" } },
-}
-```
-
-### rating-example/RatePhoto.lrplugin/Run.lua
-
-```lua
-local LrApplication = import "LrApplication"
-local LrTasks = import "LrTasks"
-
-LrTasks.startAsyncTask(function()
-    local catalog = LrApplication.activeCatalog()
-    local photo = catalog:getTargetPhoto()
-    if not photo then
-        return
-    end
-
-    catalog:withWriteAccessDo("Rate active photo", function()
-        photo:setRawMetadata("rating", 3)
-    end)
-end)
-```
-
-### rating-example/check.lua
-
-```lua
-return function(runEntry, mock)
-    local active = mock.createPhoto("active.jpg", { rating = 0 })
-    local other = mock.createPhoto("other.jpg", { rating = 1 })
-    local env = mock.createEnvironment({
-        photos = { active, other },
-        selectedPhotos = { active },
-        targetPhoto = active,
-    })
-
-    runEntry(env)
-
-    assert(active:getRawMetadata("rating") == 3, "Active photo should get three stars")
-    assert(other:getRawMetadata("rating") == 1, "Other photo should keep its rating")
-end
-```
-
-From the parent directory containing both `lightroom-plugin-lab` and `rating-example`, run:
+Open PowerShell or Terminal, then use `cd` to enter the extracted lab folder that contains `run.lua`. Run this command using your Lua launcher from the previous step:
 
 ```text
-lua lightroom-plugin-lab/run.lua rating-example/RatePhoto.lrplugin Run.lua rating-example/check.lua
+lua run.lua examples/quickstart/RatePhoto.lrplugin Run.lua examples/quickstart/check.lua
 ```
 
 Expected output:
 
 ```text
-Running plugin entry: rating-example/RatePhoto.lrplugin/Run.lua
+Running plugin entry: examples/quickstart/RatePhoto.lrplugin/Run.lua
 PASS: consumer check (1 plugin entry run(s))
 ```
 
-To see a failure, change the expected active rating in `check.lua` from `3` to `4` and rerun. The check reports the assertion that failed. Set it back to `3` to restore the passing check.
+The [included check](examples/quickstart/check.lua) creates two fake photo records, selects one in a simulated catalog, runs the [plugin's menu script](examples/quickstart/RatePhoto.lrplugin/Run.lua), and checks that only the selected photo gets three stars. The names `active.jpg` and `other.jpg` are placeholders. You do not need photo files or an open Lightroom catalog for this run.
 
-Both photo names are synthetic catalog records. For other metadata, check `createPhoto` for fixture options and `getRawMetadata` for the keys your plugin reads. For example, the option `colorLabel` supplies the metadata key `colorNameForLabel`. See the [shared mock source](harness/lr_stubs.lua). Set `targetPhoto` explicitly when testing an active photo. If you leave it and the selection unset in a nonempty mock catalog, `getTargetPhoto()` falls back to the first catalog photo. Use an empty catalog to exercise the example's no-photo case. When adapting this to your plugin, check the behavior the user cares about and include a case that should leave the catalog alone. See the [coverage and extension guide](TESTING.md) for features that need a custom simulation or a live Lightroom check.
+To see a failure, make a copy of `examples/quickstart/check.lua` as `examples/quickstart/check-failure.lua`. In the copy, change the expected active rating from `3` to `4`, and use the copied check as the last argument in the command. Start with the first error line above `stack traceback:`:
+
+```text
+examples/quickstart/check-failure.lua:12: Active photo should get three stars
+```
+
+The check expected four stars but the plugin set three. That is an assertion failure, and the command exits with status 1. Rerun the original command to see it pass again.
+
+## Test your plugin
+
+1. Find the Library menu command in your plugin's `Info.lua` under `LrLibraryMenuItems`. Use the filename in its `file` field. The runner accepts a `.lua` file directly in the plugin folder, with letters, numbers, dots, dashes, or underscores in its name. It rejects subfolders and spaces in the entry filename. The plugin folder path itself may contain spaces if quoted.
+2. Create a check in your plugin project. It returns a function that receives `runEntry` and `mock`. Use `mock.createPhoto` and `mock.createEnvironment` to define the catalog contents and selection. Pass the resulting environment to `runEntry(env)`, then assert what happened. Start with the [included check](examples/quickstart/check.lua) and use the [mock reference](MOCK_REFERENCE.md) to choose fixture options. Set `targetPhoto` explicitly for an active-photo case. An empty environment models an empty catalog.
+3. Pass the plugin folder, entry filename, and check file to the runner. Quote full paths if the lab and plugin are in different folders.
+
+```text
+lua "/path/to/lightroom-plugin-lab/run.lua" "/path/to/MyPlugin.lrplugin" "Run.lua" "/path/to/check.lua"
+```
+
+The directly run entry has `_PLUGIN.path`. Pass that path into modules loaded with `require` if they need it. Here, a different self-contained script can be run explicitly if it meets the same filename and SDK constraints. Lightroom's menu registration, startup and export callbacks, and plug-in lifecycle need separate testing in the app. See the [runner and SDK limits](MOCK_REFERENCE.md#plugin-runtime).
+
+## Troubleshoot a run
+
+| What you see | What to check |
+| --- | --- |
+| The Lua command is missing, or `Use Lua 5.1 for this runner` | Verify the launcher with `-v`. Use the installed 5.1 command or the full path to the 5.1 executable. |
+| `Use a Lua filename from the plugin directory` | Check the third command argument after the Lua executable. It should be a top-level filename such as `Run.lua`. |
+| `cannot open ...` | Check that the files are extracted, the working directory is the lab folder, and paths with spaces are quoted. |
+| `No simulator supplied for SDK module ...` | Check the module name and the [default modules](MOCK_REFERENCE.md#mockcreateenvironmentopts). Supply a fixture-specific module when needed and verify its actual behavior in Lightroom. |
+| `attempt to call ... (a nil value)` | Trace the named call to the plugin or an SDK stub. Compare the [lab runtime](MOCK_REFERENCE.md#plugin-runtime) and the target Lightroom API before deciding which needs a change. |
+| `The consumer check did not complete a plugin entry point` | Make the check call `runEntry(env)` and let errors propagate. Use the [direct mock check](TESTING.md#run-a-check-against-the-mock-itself) when testing the shared mock on its own. |
+| A fixture assertion fails | Start with the first error line, then compare the fixture's initial state and expected result with what the entry script did. |
 
 ## Set up a catalog for a live Lightroom test
 
-1. Copy a few representative photo files into a folder dedicated to this test. Keep the copies separate from the originals.
-2. In Lightroom Classic, use **File > New Catalog**. Save it in a new folder with a name you can recognize, such as `Plugin Lab Test`. Check that the new Library is empty and that this is the catalog you have open. [Adobe catalog instructions](https://helpx.adobe.com/lightroom-classic/desktop/manage-catalogs-and-files/create-catalogs.html)
-3. Import the test copies with **Add**, which leaves the files in the test folder. Set the starting labels, ratings, or selection that your test needs and record what you expect to change. [Adobe import instructions](https://helpx.adobe.com/lightroom-classic/desktop/import-photos/import-photos-video-catalog.html)
-4. Use **File > Plug-In Manager > Add** and select the plug-in folder. Run the menu action on the test selection and compare the result with your recorded expectations. For catalog operations that remove or re-add records, check both the catalog and the copies on disk. [Adobe plug-in instructions](https://helpx.adobe.com/lightroom-classic/desktop/export-photos/export-presets-settings-plug-ins.html)
+1. Make scratch copies of a few representative photos. Keep an untouched set to use for later runs.
+2. In Lightroom Classic, use **File > New Catalog**. Save it in a separate folder with a recognizable name such as `Plugin Lab Test`. Check that the new Library is empty and that this is the catalog you have open. [Adobe catalog instructions](https://helpx.adobe.com/lightroom-classic/desktop/manage-catalogs-and-files/create-catalogs.html)
+3. Import only the scratch copies with **Add**, which leaves them in the scratch folder. Record the selection, labels or ratings, and other starting conditions. [Adobe import instructions](https://helpx.adobe.com/lightroom-classic/desktop/import-photos/import-photos-video-catalog.html)
+4. Use **File > Plug-In Manager > Add** and select the plug-in folder. Run the action in the test catalog and compare its result with what you expected. When an action removes or re-adds records, check both the catalog and the scratch files. [Adobe plug-in instructions](https://helpx.adobe.com/lightroom-classic/desktop/export-photos/export-presets-settings-plug-ins.html)
+5. To reset, start with fresh scratch copies and a new test catalog, then reapply the recorded starting conditions. When finished, remove or disable the test plug-in in **Plug-In Manager** before opening your usual catalog via **File > Open Recent** or **File > Open Catalog**.
 
-For a repeatable live check, start each run from the same catalog and file state. Record the Lightroom version, plugin revision, test inputs, and observed result.
+Record the Lightroom version, plugin revision, input files, and observed result. Ask before opening or writing to a live catalog.
