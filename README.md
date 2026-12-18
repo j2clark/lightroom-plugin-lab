@@ -27,3 +27,7 @@ Use the [existing plugin instructions](QUICKSTART.md#test-your-plugin) to find i
 ## Optional walkthrough
 
 [HDR stacking walkthrough](examples/hdr/README.md)
+
+## License
+
+Lightroom Plugin Lab is licensed under the [MIT License](LICENSE).
