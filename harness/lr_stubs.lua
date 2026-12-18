@@ -1,26 +1,25 @@
 --[[
     Lightroom SDK Mock/Stub Library
 
-    THE single source for all Lightroom SDK mocks and stubs.
-    All tests (hero picker, similarity, HDR, etc.) use this module.
+    Shared simulation for offline Lightroom plugin tests.
 
     Features:
-    - Mock all LR SDK modules (LrApplication, LrDialogs, LrTasks, etc.)
+    - Supply selected SDK modules, including LrApplication, LrDialogs and LrTasks
     - Simulate catalog operations with state tracking
     - Support both dependency injection and global import() patterns
     - Inject test scenarios to control method behavior
     - Track operations for assertions
-    - ENFORCE SDK CONSTRAINTS (catch bugs before production!)
+    - Simulate supported SDK constraints with synchronous callbacks
 
     SDK Constraints Enforced:
     - Catalog locking: nested writes fail, write inside read fails
-    - pcall anti-pattern: catalog access inside pcall() fails (can't yield)
+    - pcall anti-pattern: simulate explicitly with LrTasks:simulatePcall()
     - Photo reference lifetime: optional strict mode invalidates refs outside callbacks
 
     Usage Patterns:
 
     1. Dependency Injection (for modules that accept deps in init()):
-        local LrMock = require("stubs.lr_stubs")
+        local LrMock = dofile(pathToMock)
         local env = LrMock.createEnvironment({
             files = { "/path/to/file.dng" },
             photos = { LrMock.createPhoto("/path/to/photo.jpg") },
@@ -28,7 +27,7 @@
         MyModule.init(env)
 
     2. Global Import Pattern (for modules using import()):
-        local LrMock = require("stubs.lr_stubs")
+        local LrMock = dofile(pathToMock)
         LrMock.setupGlobals({
             pluginPath = "/path/to/plugin",
             pluginId = "com.example.plugin",
@@ -43,41 +42,109 @@
 
 local LrMock = {}
 
+local function copyTable(value)
+    local copy = {}
+    for key, item in pairs(value) do
+        copy[key] = item
+    end
+    return copy
+end
+
+local function removeValue(values, value)
+    for i, item in ipairs(values) do
+        if item == value then
+            table.remove(values, i)
+            return true
+        end
+    end
+    return false
+end
+
+local function beforeMutation(catalog, operation, ...)
+    if catalog then
+        if catalog._enforceWriteAccess then
+            assert(catalog._writeLockHeld and catalog._tasks
+                and catalog._writeOwner == catalog._tasks:currentTask(),
+                operation .. " requires catalog write access in the current task")
+        end
+        for i = 1, select("#", ...) do
+            catalog:_remember(select(i, ...))
+        end
+    end
+end
+
+local function assertTask(catalog, operation, always)
+    if catalog and catalog._enforceWriteAccess and (always or catalog._checkingPlugin) then
+        assert(catalog._tasks and catalog._tasks:isRunning(), operation .. " requires an active LrTasks task")
+    end
+end
+
+local function photoEqual(first, second)
+    return first._valid and second._valid
+        and rawequal(first._source or first, second._source or second)
+end
+
+local function assertReference(photo)
+    if photo and photo._source then
+        assert(photo._valid and photo._accessToken == photo._catalog._currentAccessToken,
+            "Photo reference is no longer valid")
+    end
+end
+
 --------------------------------------------------------------------------------
 -- Path Utilities
 --------------------------------------------------------------------------------
 
 -- Cross-platform temp file creation
--- os.tmpname() on Windows returns paths like "\s1234." at drive root (C:\s1234.)
--- which requires admin privileges. This helper uses the proper temp directory.
+local scratchDirectory
 local tempFileCounter = 0
+
+local function allocateScratchDirectory()
+    local sep = package.config:sub(1, 1)
+    local tempDir = os.getenv("TEMP") or os.getenv("TMP") or "/tmp"
+    for _ = 1, 10 do
+        local temporaryName = assert(os.tmpname())
+        if sep == "/" then assert(os.remove(temporaryName)) end
+        local name = temporaryName:match("[^/\\]+$"):gsub("%.$", "")
+        local directory = tempDir .. sep .. "lrmock_" .. name
+        if sep == "\\" then
+            assert(not directory:find('[%%!"\r\n]'), "Unsupported Windows temporary directory")
+        end
+        local command
+        if sep == "\\" then
+            command = 'mkdir "' .. directory .. '" >nul 2>&1'
+        else
+            command = "mkdir -m 700 -- '" .. directory:gsub("'", "'\\''") .. "' 2>/dev/null"
+        end
+        if os.execute(command) == 0 then return directory end
+    end
+    error("Could not allocate a unique mock scratch directory")
+end
+
 function LrMock.getTempFilePath(extension)
     extension = extension or ".tmp"
+    assert(extension:match("^%.[%w_-]+$"), "Expected a temporary file extension")
+    scratchDirectory = scratchDirectory or allocateScratchDirectory()
     tempFileCounter = tempFileCounter + 1
-
-    -- Get temp directory (Windows uses TEMP or TMP, Unix uses /tmp)
-    local tempDir = os.getenv("TEMP") or os.getenv("TMP") or "/tmp"
-
-    -- Generate unique filename using counter and time
-    local filename = string.format("lrmock_%d_%d%s", os.time(), tempFileCounter, extension)
-
-    -- Build path with appropriate separator
-    local sep = package.config:sub(1, 1)  -- First char is path separator
-    return tempDir .. sep .. filename
+    return scratchDirectory .. package.config:sub(1, 1) .. tostring(tempFileCounter) .. extension
 end
 
 -- Create a temp file with content and return the path
 -- This is a convenience wrapper that creates, writes, and returns the path
 function LrMock.createTempFile(content, extension)
     local path = LrMock.getTempFilePath(extension)
-    local f = io.open(path, "w")
-    if not f then
-        error("Could not create temp file: " .. path)
+    local existing = io.open(path, "rb")
+    if existing then
+        existing:close()
+        error("Temporary file already exists: " .. path)
     end
-    if content then
-        f:write(content)
+    local f = assert(io.open(path, "wb"))
+    local written, writeError = f:write(content or "")
+    local closed, closeError = f:close()
+    if not written or not closed then
+        os.remove(path)
+        error(writeError or closeError)
     end
-    f:close()
     return path
 end
 
@@ -190,7 +257,18 @@ function LrMock.createKeyword(name, opts)
         _photos = opts.photos or {},  -- Photos tagged with this keyword
         getName = function(self) return self._name end,
         getSynonyms = function(self) return self._synonyms end,
-        getPhotos = function(self) return self._photos end,
+        getPhotos = function(self)
+            assertTask(self._catalog, "getPhotos")
+            local photos = {}
+            for _, photo in ipairs(self._photos) do
+                local catalog = photo._catalog
+                assertTask(catalog, "getPhotos")
+                if not (catalog and catalog._pendingPhotos and catalog._pendingPhotos[photo]) then
+                    photos[#photos + 1] = catalog and catalog:_trackPhoto(photo) or photo
+                end
+            end
+            return photos
+        end,
     }
 end
 
@@ -198,8 +276,10 @@ end
 -- LrPhoto (with reference lifetime tracking for strict mode)
 --------------------------------------------------------------------------------
 
+local nextPhotoIdentifier = 0
 function LrMock.createPhoto(path, opts, catalogRef)
     opts = opts or {}
+    nextPhotoIdentifier = nextPhotoIdentifier + 1
 
     -- Internal metadata storage (also exposed via _metadata for compatibility)
     local metadata = {
@@ -216,8 +296,10 @@ function LrMock.createPhoto(path, opts, catalogRef)
     }
 
     local photo = {
+        localIdentifier = nextPhotoIdentifier,
         _path = path,
         _fileFormat = opts.fileFormat or "DNG",
+        _isVirtualCopy = opts.isVirtualCopy or false,
         _cameraModel = opts.cameraModel or "Canon EOS R5",
         _cameraMake = opts.cameraMake or "Canon",
         _isInStack = opts.isInStack or false,
@@ -229,9 +311,11 @@ function LrMock.createPhoto(path, opts, catalogRef)
         _pickStatus = opts.pickStatus or 0,
         _rating = opts.rating or 0,
         _dateTimeOriginal = opts.dateTimeOriginal or nil,
-        _keywords = opts.keywords or {},
+        _keywords = copyTable(opts.keywords or {}),
         _removedKeywords = {},  -- Tracks keywords removed via removeKeyword for test assertions
         _pluginProperties = {},
+        _propertiesByPlugin = {},
+        _writtenPropertyKeys = {},
         _metadataChanges = {},
         _metadata = metadata,  -- Exposed for test assertions
         -- Reference lifetime tracking (for strict mode)
@@ -242,6 +326,7 @@ function LrMock.createPhoto(path, opts, catalogRef)
 
     -- Helper to check if reference is still valid (for strict mode)
     local function assertValid(self, operation)
+        assertTask(self._catalog, operation)
         if self._catalog and self._catalog._strictReferenceMode then
             if not self._valid then
                 error("LrPhoto:" .. operation .. ": photo reference is no longer valid. " ..
@@ -257,18 +342,61 @@ function LrMock.createPhoto(path, opts, catalogRef)
 
     function photo:getRawMetadata(key)
         assertValid(self, "getRawMetadata")
+        local pending = self._catalog and self._catalog._pendingPhotos
+        if self._stackMembers and pending and not pending[self._source or self]
+            and type(key) == "string" and key:lower():find("stack", 1, true) then
+            local visible = {}
+            local position = 1
+            for _, member in ipairs(self._stackMembers) do
+                if not pending[member] then
+                    visible[#visible + 1] = self._catalog:_trackPhoto(member)
+                    if member == self then position = #visible end
+                end
+            end
+            if #visible < #self._stackMembers then
+                local stacked = #visible > 1
+                if key == "isInStackInFolder" then return stacked end
+                if key == "stackPositionInFolder" then return position end
+                if key == "stackInFolderMembers" then return stacked and visible or nil end
+                if key == "countStackInFolderMembers" then return stacked and #visible or 0 end
+                if key == "stackInFolderIsCollapsed" then return stacked and self._stackIsCollapsed end
+                if key == "topOfStackInFolderContainingPhoto" then return stacked and visible[1] or nil end
+            end
+        end
         if key == "path" then return self._path end
         if key == "fileFormat" then return self._fileFormat end
+        if key == "isVirtualCopy" then return self._isVirtualCopy end
         if key == "isInStackInFolder" then return self._isInStack end
         if key == "stackPositionInFolder" then return self._stackPosition end
-        if key == "stackInFolderMembers" then return self._stackMembers end
+        if key == "stackInFolderMembers" or key == "countStackInFolderMembers" then
+            if key == "countStackInFolderMembers" and not self._stackMembers then return 0 end
+            if not self._stackMembers then return nil end
+            local members = {}
+            local pending = self._catalog and self._catalog._pendingPhotos
+            for _, member in ipairs(self._stackMembers) do
+                if not (pending and pending[member]) then
+                    members[#members + 1] = self._catalog and self._catalog:_trackPhoto(member) or member
+                end
+            end
+            if key == "countStackInFolderMembers" then return #members end
+            return members
+        end
         if key == "stackInFolderIsCollapsed" then return self._stackIsCollapsed end
-        if key == "topOfStackInFolderContainingPhoto" then return self._stackLeader end
+        if key == "topOfStackInFolderContainingPhoto" then
+            return self._catalog and self._catalog:_trackPhoto(self._stackLeader) or self._stackLeader
+        end
         if key == "colorNameForLabel" then return self._colorLabel end
         if key == "pickStatus" then return self._pickStatus end
         if key == "rating" then return self._rating end
         if key == "dateTimeOriginal" then return self._dateTimeOriginal end
-        if key == "keywords" then return self._keywords end
+        if key == "keywords" then
+            local keywords = {}
+            local pending = self._catalog and self._catalog._pendingKeywords
+            for _, keyword in ipairs(self._keywords or {}) do
+                if not (pending and pending[keyword]) then keywords[#keywords + 1] = keyword end
+            end
+            return keywords
+        end
         return nil
     end
 
@@ -281,6 +409,9 @@ function LrMock.createPhoto(path, opts, catalogRef)
 
     function photo:setRawMetadata(key, value)
         assertValid(self, "setRawMetadata")
+        assert(key == "rating" or key == "pickStatus" or key == "colorNameForLabel",
+            "Read-only or unsupported mock metadata field: " .. tostring(key))
+        beforeMutation(self._catalog, "setRawMetadata", self._source or self, self._metadata, self._metadataChanges)
         table.insert(self._metadataChanges, { key = key, value = value })
         -- Update both internal fields and _metadata table
         if key == "colorNameForLabel" then
@@ -295,39 +426,50 @@ function LrMock.createPhoto(path, opts, catalogRef)
             self._rating = value
             self._metadata.rating = value
         end
-        if key == "stackPositionInFolder" then
-            self._stackPosition = value
-            self._metadata.stackPositionInFolder = value
-        end
-        if key == "isInStackInFolder" then
-            self._isInStack = value
-            self._metadata.isInStackInFolder = value
-        end
     end
 
     function photo:setPropertyForPlugin(plugin, key, value)
         assertValid(self, "setPropertyForPlugin")
+        local id = type(plugin) == "table" and (plugin.id or plugin) or plugin or false
+        local properties = self._propertiesByPlugin[id] or {}
+        beforeMutation(self._catalog, "setPropertyForPlugin", self._propertiesByPlugin,
+            properties, self._pluginProperties, self._writtenPropertyKeys)
+        self._propertiesByPlugin[id] = properties
+        properties[key] = value
+        -- Keep the last-written value available to existing fixture assertions.
         self._pluginProperties[key] = value
+        self._writtenPropertyKeys[key] = true
     end
 
     function photo:getPropertyForPlugin(plugin, key)
         assertValid(self, "getPropertyForPlugin")
-        return self._pluginProperties[key]
+        local id = type(plugin) == "table" and (plugin.id or plugin) or plugin or false
+        local properties = self._propertiesByPlugin[id]
+        if not self._writtenPropertyKeys[key] then return self._pluginProperties[key] end
+        if properties then return properties[key] end
     end
 
     function photo:addKeyword(keyword)
         assertValid(self, "addKeyword")
+        beforeMutation(self._catalog, "addKeyword", self._keywords, keyword._photos, keyword)
+        if self._catalog then keyword._catalog = self._catalog end
+        for _, existing in ipairs(self._keywords) do
+            if existing == keyword then return end
+        end
         table.insert(self._keywords, keyword)
+        if keyword._photos then table.insert(keyword._photos, self._source or self) end
     end
 
     function photo:removeKeyword(keyword)
         assertValid(self, "removeKeyword")
+        beforeMutation(self._catalog, "removeKeyword", self._keywords, self._removedKeywords, keyword._photos)
         for i, kw in ipairs(self._keywords) do
-            if kw == keyword or (kw._name and keyword._name and kw._name == keyword._name) then
+            if kw == keyword then
                 -- Track what was removed for test assertions
                 local name = keyword.getName and keyword:getName() or keyword._name or tostring(keyword)
                 table.insert(self._removedKeywords, name)
                 table.remove(self._keywords, i)
+                if keyword._photos then removeValue(keyword._photos, self._source or self) end
                 break
             end
         end
@@ -338,35 +480,6 @@ function LrMock.createPhoto(path, opts, catalogRef)
         return self._keywords
     end
 
-    -- Stacking method (Lightroom SDK API)
-    function photo:stackWithPhotos(otherPhotos)
-        assertValid(self, "stackWithPhotos")
-        -- In real LR, this stacks self with other photos, self becomes leader
-        self._isInStack = true
-        self._stackPosition = 1
-        self._metadata.isInStackInFolder = true
-        self._metadata.stackPositionInFolder = 1
-        -- Mark other photos as in stack
-        for i, other in ipairs(otherPhotos or {}) do
-            other._isInStack = true
-            other._stackPosition = i + 1
-            other._stackLeader = self
-            if other._metadata then
-                other._metadata.isInStackInFolder = true
-                other._metadata.stackPositionInFolder = i + 1
-                other._metadata.topOfStackInFolderContainingPhoto = self
-            end
-        end
-    end
-
-    -- Reference lifetime helpers (for strict mode)
-    function photo:_setAccessToken(token)
-        self._accessToken = token
-        -- Re-validate the photo when given a new access token
-        -- This happens when doing a fresh lookup via findPhotoByPath in a new access block
-        self._valid = true
-    end
-
     function photo:_invalidate()
         self._valid = false
     end
@@ -375,7 +488,10 @@ function LrMock.createPhoto(path, opts, catalogRef)
         return self._valid
     end
 
-    return photo
+    for _, keyword in ipairs(photo._keywords) do
+        if keyword._photos then table.insert(keyword._photos, photo) end
+    end
+    return setmetatable(photo, { __eq = photoEqual })
 end
 
 --------------------------------------------------------------------------------
@@ -388,8 +504,9 @@ function LrMock.createCatalog(opts)
     local catalog = {
         _photos = {},
         _photosByPath = {},
-        _selectedPhotos = opts.selectedPhotos or {},
-        _targetPhoto = opts.targetPhoto or nil,
+        _selectedPhotos = {},
+        _targetPhoto = nil,
+        _filmstripPhotos = opts.filmstripPhotos and copyTable(opts.filmstripPhotos),
         _keywords = opts.keywords or {},
         _operations = {},
         _addedPhotos = {},
@@ -400,23 +517,36 @@ function LrMock.createCatalog(opts)
         _readLockCount = 0,
         _insidePcall = false,
         _strictReferenceMode = opts.strictReferenceMode or false,
+        _enforceWriteAccess = opts.enforceWriteAccess or false,
+        _fileExists = opts.fileExists,
         _currentAccessToken = 0,
         _activeReferences = {},
         -- Error simulation for testing
         _addPhotoErrors = opts.addPhotoErrors or {},  -- path -> error message
     }
 
-    -- Initialize with provided photos (pass catalog ref for strict mode)
-    if opts.photos then
-        for _, photo in ipairs(opts.photos) do
-            -- Link photo to catalog for strict mode
-            photo._catalog = catalog
-            table.insert(catalog._photos, photo)
-            local fwdPath = LrMock.toForwardSlash(photo._path)
-            local bwdPath = LrMock.normalizePath(photo._path)
-            catalog._photosByPath[fwdPath] = photo
-            catalog._photosByPath[bwdPath] = photo
-            catalog._photosByPath[photo._path] = photo
+    function catalog:_remember(values)
+        local undo = self._undo
+        if values and undo and not undo[values] then
+            undo[values] = copyTable(values)
+        end
+    end
+
+    local function setStack(members, collapsed)
+        local stacked = #members > 1
+        for i, photo in ipairs(members) do
+            catalog:_remember(photo)
+            catalog:_remember(photo._metadata)
+            photo._isInStack = stacked
+            photo._stackPosition = i
+            photo._stackMembers = stacked and members or nil
+            photo._stackLeader = stacked and members[1] or nil
+            photo._stackIsCollapsed = stacked and collapsed or false
+            photo._metadata.isInStackInFolder = photo._isInStack
+            photo._metadata.stackPositionInFolder = photo._stackPosition
+            photo._metadata.stackInFolderMembers = photo._stackMembers
+            photo._metadata.topOfStackInFolderContainingPhoto = photo._stackLeader
+            photo._metadata.stackInFolderIsCollapsed = photo._stackIsCollapsed
         end
     end
 
@@ -430,96 +560,119 @@ function LrMock.createCatalog(opts)
         end
     end
 
-    function catalog:findPhotoByPath(path)
-        local photo = self._photosByPath[path]
-        if not photo then
-            local fwdPath = LrMock.toForwardSlash(path)
-            photo = self._photosByPath[fwdPath]
-        end
-        if not photo then
-            local bwdPath = LrMock.normalizePath(path)
-            photo = self._photosByPath[bwdPath]
-        end
-
-        -- In strict mode, track this reference
+    function catalog:_trackPhoto(photo)
         if photo and self._strictReferenceMode and self._currentAccessToken > 0 then
-            photo:_setAccessToken(self._currentAccessToken)
-            table.insert(self._activeReferences, photo)
+            local reference = self._activeReferences[photo]
+            if not reference then
+                reference = setmetatable({ _source = photo, _valid = true, _accessToken = self._currentAccessToken }, {
+                    __index = photo,
+                    __newindex = photo,
+                    __eq = photoEqual,
+                })
+                self._activeReferences[photo] = reference
+            end
+            return reference
         end
-
         return photo
     end
 
+    function catalog:findPhotoByPath(path)
+        assertTask(self, "findPhotoByPath")
+        local photo = self._photosByPath[LrMock.toForwardSlash(path)]
+
+        if photo and self._pendingPhotos and self._pendingPhotos[photo] then return nil end
+        return self:_trackPhoto(photo)
+    end
+
     function catalog:getTargetPhoto()
-        -- Return explicitly set target if available
-        if self._targetPhoto then
-            return self._targetPhoto
+        assertTask(self, "getTargetPhoto")
+        local photo = self._selectedPhotos[1]
+        for _, selected in ipairs(self._selectedPhotos) do
+            if selected == self._targetPhoto then
+                photo = selected
+                break
+            end
         end
-        -- Fall back to first selected photo
-        local photos = self:getTargetPhotos()
-        return photos[1]
+        return self:_trackPhoto(photo or self._targetPhoto)
+    end
+
+    local function visiblePhotos(self)
+        local visible = {}
+        for _, photo in ipairs(self._filmstripPhotos or self._photos) do
+            if self._photosByPath[LrMock.toForwardSlash(photo._path)] == photo
+                and not (self._pendingPhotos and self._pendingPhotos[photo])
+                and not LrMock.isPhotoBuried(photo) then
+                table.insert(visible, photo)
+            end
+        end
+        return visible
     end
 
     function catalog:getTargetPhotos()
+        assertTask(self, "getTargetPhotos")
         local photos
         if #self._selectedPhotos > 0 then
             photos = self._selectedPhotos
         else
-            photos = self._photos
+            photos = visiblePhotos(self)
         end
 
-        -- In strict mode, track these references
-        if self._strictReferenceMode and self._currentAccessToken > 0 then
-            for _, photo in ipairs(photos) do
-                photo:_setAccessToken(self._currentAccessToken)
-                table.insert(self._activeReferences, photo)
-            end
-        end
-
-        return photos
+        local targets = {}
+        for i, photo in ipairs(photos) do targets[i] = self:_trackPhoto(photo) end
+        return targets
     end
 
     function catalog:getMultipleSelectedOrAllPhotos()
-        return self:getTargetPhotos()
+        assertTask(self, "getMultipleSelectedOrAllPhotos")
+        if #self._selectedPhotos > 1 then return self:getTargetPhotos() end
+        local photos = visiblePhotos(self)
+        for i, photo in ipairs(photos) do photos[i] = self:_trackPhoto(photo) end
+        return photos
     end
 
     function catalog:getAllPhotos()
+        assertTask(self, "getAllPhotos")
         local photos = {}
         for _, photo in ipairs(self._photos) do
-            table.insert(photos, photo)
-        end
-
-        -- In strict mode, track these references
-        if self._strictReferenceMode and self._currentAccessToken > 0 then
-            for _, photo in ipairs(photos) do
-                photo:_setAccessToken(self._currentAccessToken)
-                table.insert(self._activeReferences, photo)
+            if not (self._pendingPhotos and self._pendingPhotos[photo]) then
+                table.insert(photos, self:_trackPhoto(photo))
             end
         end
 
         return photos
     end
 
-    function catalog:setSelectedPhotos(primary, all)
-        -- Simulate Lightroom's burial behavior: buried photos cannot be selected
-        local allPhotos = all or { primary }
+    local function selectPhotos(self, primary, additional)
+        local allPhotos = copyTable(additional or {})
+        assertReference(primary)
+        primary = primary and (primary._source or primary)
+        local seen = {}
+        for i, photo in ipairs(allPhotos) do
+            assertReference(photo)
+            allPhotos[i] = photo._source or photo
+            seen[allPhotos[i]] = true
+        end
+        if primary and not seen[primary] then table.insert(allPhotos, 1, primary) end
         local filteredPhotos = {}
         local buriedCount = 0
 
+        seen = {}
         for _, photo in ipairs(allPhotos) do
             if LrMock.isPhotoBuried(photo) then
                 buriedCount = buriedCount + 1
-            else
+            elseif not seen[photo] and not (self._pendingPhotos and self._pendingPhotos[photo])
+                and self._photosByPath[LrMock.toForwardSlash(photo._path)] == photo then
                 table.insert(filteredPhotos, photo)
+                seen[photo] = true
             end
         end
 
-        -- If primary is buried, pick first non-buried photo (or nil)
-        local actualPrimary = primary
-        if primary and LrMock.isPhotoBuried(primary) then
-            actualPrimary = filteredPhotos[1]  -- May be nil if all buried
-        end
+        return seen[primary] and primary or filteredPhotos[1], filteredPhotos, buriedCount, #allPhotos
+    end
 
+    function catalog:setSelectedPhotos(primary, all)
+        assertTask(self, "setSelectedPhotos")
+        local actualPrimary, filteredPhotos, buriedCount, requestedCount = selectPhotos(self, primary, all)
         self._targetPhoto = actualPrimary
         self._selectedPhotos = filteredPhotos
 
@@ -527,13 +680,14 @@ function LrMock.createCatalog(opts)
             type = "setSelectedPhotos",
             requestedPrimary = primary,
             actualPrimary = actualPrimary,
-            requestedCount = #allPhotos,
+            requestedCount = requestedCount,
             count = #filteredPhotos,
             buriedCount = buriedCount,
         })
     end
 
     function catalog:addPhoto(path, stackLeader, position)
+        beforeMutation(self, "addPhoto", self._photos, self._photosByPath, self._addedPhotos, self._operations)
         local normalizedPath = LrMock.normalizePath(path)
 
         -- Check for simulated errors (like Lightroom's "could not be read" error)
@@ -543,15 +697,24 @@ function LrMock.createCatalog(opts)
         if errorMsg then
             error(errorMsg)
         end
+        assert(not self._photosByPath[LrMock.toForwardSlash(path)], "Photo already in catalog: " .. path)
+        if self._fileExists then
+            assert(self._fileExists(path) == "file", "Photo file does not exist: " .. path)
+        end
+        assertReference(stackLeader)
+        stackLeader = stackLeader and (stackLeader._source or stackLeader)
+        if stackLeader then
+            assert(self._photosByPath[LrMock.toForwardSlash(stackLeader._path)] == stackLeader
+                and not (self._pendingPhotos and self._pendingPhotos[stackLeader]),
+                "Stack leader must be an existing catalog record")
+        end
 
-        local newPhoto = LrMock.createPhoto(normalizedPath, {
+        local newPhoto = LrMock.createPhoto(path, {
             isInStack = stackLeader ~= nil,
         }, self)  -- Pass catalog ref for strict mode
 
         table.insert(self._photos, newPhoto)
-        self._photosByPath[normalizedPath] = newPhoto
         self._photosByPath[LrMock.toForwardSlash(path)] = newPhoto
-        self._photosByPath[path] = newPhoto
 
         table.insert(self._addedPhotos, {
             path = normalizedPath,
@@ -561,32 +724,61 @@ function LrMock.createCatalog(opts)
         table.insert(self._operations, {
             type = "addPhoto",
             path = normalizedPath,
+            inWriteAccess = self._writeLockHeld,
             stackLeader = stackLeader and stackLeader._path,
             position = position,
         })
 
-        return newPhoto
+        if self._pendingPhotos then self._pendingPhotos[newPhoto] = true end
+        if stackLeader then
+            local members = copyTable(stackLeader._stackMembers or { stackLeader })
+            if position == "above" then
+                table.insert(members, 1, newPhoto)
+            else
+                table.insert(members, newPhoto)
+            end
+            setStack(members, stackLeader._stackIsCollapsed)
+        end
+        return self:_trackPhoto(newPhoto)
     end
 
     function catalog:removePhoto(photo)
-        for i, p in ipairs(self._photos) do
-            if p == photo then
-                table.remove(self._photos, i)
-                break
+        assertReference(photo)
+        photo = photo._source or photo
+        local fwdPath = LrMock.toForwardSlash(photo._path)
+        if self._photosByPath[fwdPath] ~= photo then return false end
+        self:_remember(self)
+        self:_remember(self._photos)
+        self:_remember(self._photosByPath)
+        self:_remember(self._operations)
+        self:_remember(self._removedPhotos)
+        self:_remember(self._filmstripPhotos)
+        self:_remember(self._selectedPhotos)
+        removeValue(self._photos, photo)
+        if self._filmstripPhotos then removeValue(self._filmstripPhotos, photo) end
+        removeValue(self._selectedPhotos, photo)
+        if self._targetPhoto == photo then self._targetPhoto = self._selectedPhotos[1] end
+        if photo._stackMembers then
+            local remaining = copyTable(photo._stackMembers)
+            removeValue(remaining, photo)
+            setStack(remaining, photo._stackIsCollapsed)
+            setStack({ photo }, false)
+        end
+        for _, keyword in ipairs(photo._keywords) do
+            if keyword._photos then
+                self:_remember(keyword._photos)
+                removeValue(keyword._photos, photo)
             end
         end
-
-        local fwdPath = LrMock.toForwardSlash(photo._path)
-        local bwdPath = LrMock.normalizePath(photo._path)
         self._photosByPath[fwdPath] = nil
-        self._photosByPath[bwdPath] = nil
-        self._photosByPath[photo._path] = nil
 
         table.insert(self._removedPhotos, photo._path)
         table.insert(self._operations, { type = "removePhoto", path = photo._path })
+        return true
     end
 
     function catalog:withReadAccessDo(fn)
+        assertTask(self, "withReadAccessDo")
         -- Check pcall anti-pattern
         checkPcallAntiPattern(self, "withReadAccessDo")
 
@@ -599,6 +791,7 @@ function LrMock.createCatalog(opts)
 
         -- Track access token for reference lifetime
         local previousToken = self._currentAccessToken
+        local previousReferences = self._activeReferences
         self._currentAccessToken = self._currentAccessToken + 1
         self._activeReferences = {}
 
@@ -606,11 +799,11 @@ function LrMock.createCatalog(opts)
 
         -- In strict mode, invalidate references obtained during this access block
         if self._strictReferenceMode then
-            for _, ref in ipairs(self._activeReferences) do
+            for _, ref in pairs(self._activeReferences) do
                 ref:_invalidate()
             end
         end
-        self._activeReferences = {}
+        self._activeReferences = previousReferences
         self._currentAccessToken = previousToken
 
         self._readLockCount = self._readLockCount - 1
@@ -623,6 +816,9 @@ function LrMock.createCatalog(opts)
     function catalog:withWriteAccessDo(name, fn, callbackOpts)
         -- Check pcall anti-pattern
         checkPcallAntiPattern(self, "withWriteAccessDo")
+        if self._enforceWriteAccess then
+            assert(self._tasks and self._tasks:isRunning(), "Catalog write requires an active LrTasks task")
+        end
 
         -- Write blocked if another write is in progress
         if self._writeLockHeld then
@@ -639,17 +835,22 @@ function LrMock.createCatalog(opts)
 
         table.insert(self._writeAccessCalls, { name = name, opts = callbackOpts })
         self._writeLockHeld = true
+        self._writeOwner = self._tasks and self._tasks:currentTask()
+        local undo = {}
+        self._undo = undo
+        self._pendingPhotos = self._enforceWriteAccess and {} or nil
+        self._pendingKeywords = self._enforceWriteAccess and {} or nil
 
         -- Track access token for reference lifetime
         local previousToken = self._currentAccessToken
         self._currentAccessToken = self._currentAccessToken + 1
         self._activeReferences = {}
 
-        local success, err = pcall(fn)
+        local success, err = pcall(LrMock._callWithContext, name, fn)
 
         -- In strict mode, invalidate references obtained during this access block
         if self._strictReferenceMode then
-            for _, ref in ipairs(self._activeReferences) do
+            for _, ref in pairs(self._activeReferences) do
                 ref:_invalidate()
             end
         end
@@ -657,71 +858,65 @@ function LrMock.createCatalog(opts)
         self._currentAccessToken = previousToken
 
         self._writeLockHeld = false
+        self._writeOwner = nil
 
         if not success then
-            error(err)
+            for values, snapshot in pairs(undo) do
+                for key in pairs(values) do values[key] = nil end
+                for key, value in pairs(snapshot) do values[key] = value end
+            end
         end
+        self._undo = nil
+        self._pendingPhotos = nil
+        self._pendingKeywords = nil
+        self._activeReferences = {}
+        self._currentAccessToken = previousToken
+        self._writeLockHeld = false
+        self._writeOwner = nil
+        if not success then error(err, 0) end
+        return "executed"
     end
 
     function catalog:withProlongedWriteAccessDo(opts, timeoutOpts)
-        -- Same constraints as withWriteAccessDo
-        checkPcallAntiPattern(self, "withProlongedWriteAccessDo")
-
-        if self._writeLockHeld then
-            error("LrCatalog:withProlongedWriteAccessDo: blocked by another write access")
-        end
-        if self._readLockCount > 0 then
-            error("LrCatalog:withProlongedWriteAccessDo: blocked by read access")
-        end
-
-        table.insert(self._writeAccessCalls, { name = opts.title, prolonged = true })
-        self._writeLockHeld = true
-
-        local previousToken = self._currentAccessToken
-        self._currentAccessToken = self._currentAccessToken + 1
-        self._activeReferences = {}
-
-        local success, err
-        if opts.func then
-            success, err = pcall(opts.func)
-        else
-            success = true
-        end
-
-        if self._strictReferenceMode then
-            for _, ref in ipairs(self._activeReferences) do
-                ref:_invalidate()
-            end
-        end
-        self._activeReferences = {}
-        self._currentAccessToken = previousToken
-        self._writeLockHeld = false
-
-        if not success then
-            error(err)
-        end
+        local status = self:withWriteAccessDo(opts.title or "Prolonged write", function(context)
+            self._writeAccessCalls[#self._writeAccessCalls].prolonged = true
+            local progress = LrMock.createLrProgressScope({ title = opts.title })
+            if opts.func then opts.func(context, progress) end
+        end, timeoutOpts)
+        if timeoutOpts then return true, status end
+        return true
     end
 
     function catalog:getKeywords()
-        return self._keywords
+        assertTask(self, "getKeywords")
+        local keywords = {}
+        for _, keyword in ipairs(self._keywords) do
+            if not (self._pendingKeywords and self._pendingKeywords[keyword]) then
+                keywords[#keywords + 1] = keyword
+            end
+        end
+        return keywords
     end
 
     function catalog:createKeyword(name, synonyms, includeOnExport, parent, returnExisting)
+        beforeMutation(self, "createKeyword", self._keywords)
         local keyword = LrMock.createKeyword(name, { synonyms = synonyms })
+        keyword._catalog = self
         table.insert(self._keywords, keyword)
+        if self._pendingKeywords then self._pendingKeywords[keyword] = true end
         return keyword
     end
 
     -- Test helpers
     function catalog:_setPhotos(photos)
-        self._photos = photos
+        self._photos = copyTable(photos)
         self._photosByPath = {}
         for _, photo in ipairs(photos) do
             local fwdPath = LrMock.toForwardSlash(photo._path)
-            local bwdPath = LrMock.normalizePath(photo._path)
+            assert(not self._photosByPath[fwdPath], "Duplicate catalog path: " .. photo._path)
+            photo._catalog = self
+            for _, keyword in ipairs(photo._keywords or {}) do keyword._catalog = self end
             self._photosByPath[fwdPath] = photo
-            self._photosByPath[bwdPath] = photo
-            self._photosByPath[photo._path] = photo
         end
     end
 
@@ -767,6 +962,9 @@ function LrMock.createCatalog(opts)
         return self._insidePcall
     end
 
+    catalog:_setPhotos(opts.photos or {})
+    for _, keyword in ipairs(catalog._keywords) do keyword._catalog = catalog end
+    catalog._targetPhoto, catalog._selectedPhotos = selectPhotos(catalog, opts.targetPhoto, opts.selectedPhotos)
     return catalog
 end
 
@@ -780,8 +978,6 @@ function LrMock.createLrFileUtils(existingFiles)
     local normalizedFiles = {}
     for path, exists in pairs(existingFiles) do
         if exists then
-            normalizedFiles[path] = true
-            normalizedFiles[LrMock.toForwardSlash(path)] = true
             normalizedFiles[LrMock.normalizePath(path)] = true
         end
     end
@@ -792,39 +988,22 @@ function LrMock.createLrFileUtils(existingFiles)
     }
 
     function fileUtils.exists(path)
-        -- Check if exact file exists
-        if normalizedFiles[path] == true
-            or normalizedFiles[LrMock.toForwardSlash(path)] == true
-            or normalizedFiles[LrMock.normalizePath(path)] == true then
-            return true
+        local normalized = LrMock.normalizePath(path)
+        if normalizedFiles[normalized] then
+            return "file"
         end
-
-        -- Check if path is a directory containing files
-        -- Normalize the directory path and ensure it ends with separator
-        local normalizedDir = LrMock.normalizePath(path)
-        if not normalizedDir:match("[/\\]$") then
-            normalizedDir = normalizedDir .. "\\"
-        end
-        local fwdDir = LrMock.toForwardSlash(path)
-        if not fwdDir:match("[/\\]$") then
-            fwdDir = fwdDir .. "/"
-        end
-
+        local prefix = normalized:gsub("\\+$", "") .. "\\"
         for filepath in pairs(normalizedFiles) do
-            local normalizedFile = LrMock.normalizePath(filepath)
-            local fwdFile = LrMock.toForwardSlash(filepath)
-            if normalizedFile:find(normalizedDir, 1, true) == 1
-                or fwdFile:find(fwdDir, 1, true) == 1 then
-                return true  -- Found a file inside this directory
-            end
+            if filepath:sub(1, #prefix) == prefix then return "directory" end
         end
 
         return false
     end
 
     function fileUtils.delete(path)
-        normalizedFiles[path] = nil
-        normalizedFiles[LrMock.toForwardSlash(path)] = nil
+        if fileUtils.exists(path) == "directory" then
+            return false, "Deleting simulated directories is unsupported"
+        end
         normalizedFiles[LrMock.normalizePath(path)] = nil
         return true
     end
@@ -838,7 +1017,7 @@ function LrMock.createLrFileUtils(existingFiles)
     end
 
     function fileUtils.isReadable(path)
-        return fileUtils.exists(path)
+        return fileUtils.exists(path) ~= false
     end
 
     function fileUtils.isWritable(path)
@@ -857,20 +1036,16 @@ function LrMock.createLrFileUtils(existingFiles)
         local seenFiles = {}  -- Track normalized paths we've already added
         local files = {}
         for filepath in pairs(normalizedFiles) do
-            local normalizedFile = LrMock.normalizePath(filepath)
-            -- Check if file is directly in this directory (not in subdirectory)
-            if normalizedFile:find(normalizedPath, 1, true) == 1 then
-                local remainder = normalizedFile:sub(#normalizedPath + 1)
-                if not remainder:match("[/\\]") then  -- No subdirectory separator
-                    -- Deduplicate by normalized path
-                    if not seenFiles[normalizedFile] then
-                        seenFiles[normalizedFile] = true
-                        -- Return normalized path (consistent format for sorting)
-                        table.insert(files, normalizedFile)
-                    end
+            if filepath:sub(1, #normalizedPath) == normalizedPath then
+                local leaf = filepath:sub(#normalizedPath + 1):match("^[^\\]+")
+                local entry = leaf and normalizedPath .. leaf
+                if entry and not seenFiles[entry] then
+                    seenFiles[entry] = true
+                    table.insert(files, entry)
                 end
             end
         end
+        table.sort(files)
 
         -- Return iterator function
         local i = 0
@@ -906,11 +1081,11 @@ function LrMock.createLrPathUtils()
         end,
 
         extension = function(path)
-            return path:match("%.([^%.]+)$")
+            return path:match("%.([^./\\]+)$")
         end,
 
         removeExtension = function(path)
-            return path:match("(.+)%.[^.]+$") or path
+            return path:match("(.+)%.[^./\\]+$") or path
         end,
 
         getStandardFilePath = function(name)
@@ -932,30 +1107,52 @@ function LrMock.createLrTasks(catalogRef)
         _executeExitCode = 0,
     }
 
-    local sleepCallCount = 0
+    local stopped = {}
+    local currentTask
     function tasks.startAsyncTask(fn)
-        -- Run synchronously for tests
-        if type(fn) == "function" then
-            sleepCallCount = 0  -- Reset counter for each new async task
-            local success, err = pcall(fn)
-            sleepCallCount = 0  -- Reset after task completes
-            -- Ignore SLEEP_BREAK errors (used to exit monitoring loops in tests)
-            if not success and not string.find(tostring(err), "SLEEP_BREAK") then
-                error(err)
-            end
+        assert(type(fn) == "function", "startAsyncTask requires a function")
+        local parent = currentTask
+        local task = { sleeps = 0, root = parent and parent.root }
+        task.root = task.root or task
+        currentTask = task
+        local success, err = pcall(fn)
+        currentTask = parent
+        if not success and err ~= stopped then error(err, 0) end
+        if task.root.incomplete then
+            tasks._incomplete = true
+            return false, "Simulated task reached its sleep limit"
         end
+        return true
     end
 
-    function tasks.yield() end
+    function tasks.yield()
+        assertTask(tasks._catalog, "LrTasks.yield")
+        if currentTask and currentTask.root.incomplete then error(stopped, 0) end
+    end
+
+    function tasks:isRunning()
+        return currentTask ~= nil
+    end
+
+    function tasks:currentTask()
+        return currentTask
+    end
 
     function tasks.sleep(seconds)
-        -- In tests, break infinite monitoring loops after many sleeps
-        -- Monitoring loops will call sleep() hundreds of times in while-true loops
-        -- Regular code might sleep 2-5 times sequentially, which is fine
-        -- Threshold of 10 catches infinite loops but allows normal code
-        sleepCallCount = sleepCallCount + 1
-        if sleepCallCount >= 10 then
-            error("SLEEP_BREAK")
+        assertTask(tasks._catalog, "LrTasks.sleep")
+        if currentTask then
+            local root = currentTask.root
+            local catalog = tasks._catalog
+            local progress = catalog and (#catalog._addedPhotos + #catalog._removedPhotos) or 0
+            if root.progress ~= progress then
+                root.progress = progress
+                root.sleeps = 0
+            end
+            root.sleeps = root.sleeps + 1
+            if root.sleeps >= 10 then
+                root.incomplete = true
+                error(stopped, 0)
+            end
         end
     end
 
@@ -967,8 +1164,12 @@ function LrMock.createLrTasks(catalogRef)
         In this mock, LrTasks.pcall does NOT set the _insidePcall flag,
         so catalog access is allowed.
     ]]
-    function tasks.pcall(fn)
-        return pcall(fn)
+    function tasks.pcall(fn, ...)
+        local function checked(success, ...)
+            if not success and (...) == stopped then error(stopped, 0) end
+            return success, ...
+        end
+        return checked(pcall(fn, ...))
     end
 
     function tasks.execute(cmd)
@@ -1030,6 +1231,10 @@ function LrMock.createLrSelection(catalog, opts)
     }
 
     function selection.removeFromCatalog()
+        assertTask(catalog, "removeFromCatalog", true)
+        if catalog and catalog._enforceWriteAccess then
+            assert(not catalog._writeLockHeld, "removeFromCatalog requires selection outside catalog write access")
+        end
         selection._removeFromCatalogCalled = true
 
         local stats = {
@@ -1045,7 +1250,12 @@ function LrMock.createLrSelection(catalog, opts)
         end
 
         stats.requested = #catalog._selectedPhotos
+        if opts.cancelRemoval then
+            selection._lastRemovalStats = stats
+            return
+        end
 
+        local removable = {}
         for _, photo in ipairs(catalog._selectedPhotos) do
             -- Buried photos cannot be removed (Lightroom silently skips them)
             if LrMock.isPhotoBuried(photo) then
@@ -1055,20 +1265,16 @@ function LrMock.createLrSelection(catalog, opts)
                 local stackPos = photo._stackPosition or 1
                 local isStackLeader = (stackPos == 1)
 
-                if stackedRemovalMode == "works" then
-                    catalog:removePhoto(photo)
-                    stats.removed = stats.removed + 1
-                elseif stackedRemovalMode == "fails" then
+                if not isInStack or stackedRemovalMode == "works"
+                    or (stackedRemovalMode == "partial" and isStackLeader) then
+                    removable[#removable + 1] = photo
+                else
                     stats.stackedSkipped = stats.stackedSkipped + 1
-                elseif stackedRemovalMode == "partial" then
-                    if not isInStack or isStackLeader then
-                        catalog:removePhoto(photo)
-                        stats.removed = stats.removed + 1
-                    else
-                        stats.stackedSkipped = stats.stackedSkipped + 1
-                    end
                 end
             end
+        end
+        for _, photo in ipairs(removable) do
+            if catalog:removePhoto(photo) then stats.removed = stats.removed + 1 end
         end
 
         selection._lastRemovalStats = stats
@@ -1218,7 +1424,7 @@ function LrMock.createLrView()
     local viewFactory = {}
     setmetatable(viewFactory, {
         __index = function(t, k)
-            return function(args) return { type = k, args = args } end
+            return function(_, args) return { type = k, args = args } end
         end
     })
     viewFactory.control_spacing = function() return 5 end
@@ -1233,28 +1439,43 @@ end
 -- LrFunctionContext
 --------------------------------------------------------------------------------
 
-function LrMock.createLrFunctionContext()
+function LrMock._createFunctionContext(name)
     return {
-        callWithContext = function(name, fn)
-            local failureHandler = nil
-            local context = {
-                name = name,
-                addFailureHandler = function(_, handler)
-                    failureHandler = handler
-                end,
-                addCleanupHandler = function(_, handler)
-                    -- Cleanup handlers run after context ends
-                end,
-            }
-            -- Execute the function with error handling
-            local success, err = pcall(fn, context)
-            if not success and failureHandler then
-                failureHandler(nil, tostring(err))
-            elseif not success then
-                error(err)
-            end
+        name = name,
+        _failureHandlers = {},
+        _cleanupHandlers = {},
+        addFailureHandler = function(self, handler)
+            table.insert(self._failureHandlers, handler)
+        end,
+        addCleanupHandler = function(self, handler)
+            table.insert(self._cleanupHandlers, handler)
         end,
     }
+end
+
+function LrMock._callWithContext(name, fn, ...)
+    local context = LrMock._createFunctionContext(name)
+    local function finish(success, ...)
+        local failure = ...
+        local handlerError
+        if not success then
+            for i = #context._failureHandlers, 1, -1 do
+                pcall(context._failureHandlers[i], context, tostring(failure))
+            end
+        end
+        for i = #context._cleanupHandlers, 1, -1 do
+            local ok, err = pcall(context._cleanupHandlers[i], context)
+            if not ok and not handlerError then handlerError = err end
+        end
+        if not success then error(failure, 0) end
+        if handlerError then error(handlerError, 0) end
+        return ...
+    end
+    return finish(pcall(fn, context, ...))
+end
+
+function LrMock.createLrFunctionContext()
+    return { callWithContext = LrMock._callWithContext }
 end
 
 --------------------------------------------------------------------------------
@@ -1272,9 +1493,10 @@ end
 --------------------------------------------------------------------------------
 
 function LrMock.createLrDate()
+    local epoch = 978307200
     return {
-        currentTime = function() return os.time() end,
-        timeToUserFormat = function(t, fmt) return os.date(fmt, t) end,
+        currentTime = function() return os.time() - epoch end,
+        timeToUserFormat = function(t, fmt) return os.date(fmt, t + epoch) end,
     }
 end
 
@@ -1320,26 +1542,33 @@ function LrMock.createEnvironment(opts)
         end
     end
 
-    local catalog = LrMock.createCatalog({
+    local fileUtils = LrMock.createLrFileUtils(fileSet)
+    local catalog = opts.catalog or LrMock.createCatalog({
         photos = opts.photos,
         keywords = opts.keywords,
         selectedPhotos = opts.selectedPhotos,
         targetPhoto = opts.targetPhoto,
+        filmstripPhotos = opts.filmstripPhotos,
         strictReferenceMode = opts.strictReferenceMode,
+        enforceWriteAccess = opts.enforceWriteAccess,
+        fileExists = opts.enforceWriteAccess and fileUtils.exists or nil,
+        addPhotoErrors = opts.addPhotoErrors,
     })
 
     -- Create tasks and wire to catalog for pcall anti-pattern detection
     local tasks = LrMock.createLrTasks(catalog)
     tasks:_setCatalog(catalog)
+    catalog._tasks = tasks
 
     return {
         catalog = catalog,
         LrApplication = LrMock.createLrApplication(catalog),
-        LrFileUtils = LrMock.createLrFileUtils(fileSet),
+        LrFileUtils = fileUtils,
         LrPathUtils = LrMock.createLrPathUtils(),
         LrTasks = tasks,
         LrSelection = LrMock.createLrSelection(catalog, {
             stackedRemovalMode = opts.stackedRemovalMode or "works",
+            cancelRemoval = opts.cancelRemoval,
         }),
         LrDialogs = LrMock.createLrDialogs({
             confirmResponse = opts.confirmResponse,
@@ -1369,80 +1598,12 @@ local sharedPath = nil
 
 function LrMock.createImportFunction(opts)
     opts = opts or {}
-    local catalog = opts.catalog or LrMock.createCatalog({
-        strictReferenceMode = opts.strictReferenceMode,
-        photos = opts.photos,
-    })
-
-    -- Create tasks and wire to catalog for pcall anti-pattern detection
-    local tasks = LrMock.createLrTasks(catalog)
-    tasks:_setCatalog(catalog)
-
-    -- Cache for singleton modules (ensures same instance across imports)
-    local moduleCache = {}
-
-    -- Normalize existingFiles to table format (like createEnvironment does)
-    local fileSet = {}
-    local filesOpt = opts.files or opts.existingFiles
-    if filesOpt then
-        if filesOpt[1] then
-            -- Array format
-            for _, path in ipairs(filesOpt) do
-                fileSet[path] = true
-            end
-        else
-            -- Table format (path -> bool)
-            for path, exists in pairs(filesOpt) do
-                if exists then
-                    fileSet[path] = true
-                end
-            end
-        end
-    end
+    local environment = LrMock.createEnvironment(opts)
 
     return function(moduleName)
-        -- Allow custom overrides
-        if opts.overrides and opts.overrides[moduleName] then
-            return opts.overrides[moduleName]
-        end
-
-        if moduleName == "LrApplication" then
-            return LrMock.createLrApplication(catalog)
-        elseif moduleName == "LrDialogs" then
-            -- Cache LrDialogs so all callers get the same instance
-            if not moduleCache.LrDialogs then
-                moduleCache.LrDialogs = LrMock.createLrDialogs(opts)
-            end
-            return moduleCache.LrDialogs
-        elseif moduleName == "LrTasks" then
-            return tasks  -- Return the same instance, wired to catalog
-        elseif moduleName == "LrProgressScope" then
-            return function(scopeOpts)
-                return LrMock.createLrProgressScope(scopeOpts)
-            end
-        elseif moduleName == "LrPathUtils" then
-            return LrMock.createLrPathUtils()
-        elseif moduleName == "LrFileUtils" then
-            return LrMock.createLrFileUtils(fileSet)
-        elseif moduleName == "LrLogger" then
-            return function(name)
-                return LrMock.createLrLogger(name)
-            end
-        elseif moduleName == "LrDate" then
-            return LrMock.createLrDate()
-        elseif moduleName == "LrBinding" then
-            return LrMock.createLrBinding()
-        elseif moduleName == "LrView" then
-            return LrMock.createLrView()
-        elseif moduleName == "LrFunctionContext" then
-            return LrMock.createLrFunctionContext()
-        elseif moduleName == "LrColor" then
-            return LrMock.createLrColor()
-        elseif moduleName == "LrSelection" then
-            return LrMock.createLrSelection(catalog, opts)
-        else
-            return {}
-        end
+        local override = opts.overrides and opts.overrides[moduleName]
+        if override ~= nil then return override end
+        return assert(environment[moduleName], "No simulator supplied for SDK module " .. tostring(moduleName))
     end
 end
 
@@ -1453,6 +1614,7 @@ function LrMock.setupGlobals(opts)
     savedGlobals._PLUGIN = _G._PLUGIN
     savedGlobals._TEST = _G._TEST  -- Save _TEST state for restoration
     savedGlobals.packagePath = package.path
+    savedGlobals.loaded = copyTable(package.loaded)
 
     _G.import = LrMock.createImportFunction(opts)
 
@@ -1491,9 +1653,12 @@ function LrMock.teardownGlobals()
         package.path = savedGlobals.packagePath
     end
 
-    -- Clear cached modules to ensure fresh state in next test
-    -- This is critical for tests that use require() to load shared modules
-    LrMock.clearModuleCache()
+    if savedGlobals.loaded then
+        for name in pairs(package.loaded) do
+            package.loaded[name] = savedGlobals.loaded[name]
+        end
+        for name, module in pairs(savedGlobals.loaded) do package.loaded[name] = module end
+    end
 
     savedGlobals = {}
     sharedPath = nil
@@ -1603,12 +1768,7 @@ function LrMock.assertPhotoRemoved(catalog, path, message)
 end
 
 function LrMock.assertPhotoMetadata(photo, key, expected, message)
-    local actual
-    if key == "colorNameForLabel" then actual = photo._colorLabel
-    elseif key == "pickStatus" then actual = photo._pickStatus
-    elseif key == "rating" then actual = photo._rating
-    else actual = photo["_" .. key]
-    end
+    local actual = photo:getRawMetadata(key)
 
     if actual ~= expected then
         error(message or string.format("Expected %s=%s, got %s", key, tostring(expected), tostring(actual)))

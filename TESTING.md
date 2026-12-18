@@ -13,10 +13,10 @@ Testing directly in Lightroom is how we verify Adobe's behavior. It needs the ap
 | Plugin entry and modules | Run a menu script with Lua 5.1, load its Lua helpers, check SDK imports, and catch selected unavailable calls such as `os.getenv()`. | Installation and menu wiring, the actual SDK and Lua behavior for the Lightroom version you support, and any features the runner does not model. |
 | Catalog, selection, and stacks | Seed photos, select them, check how buried photos are handled, and inspect calls to remove or re-add catalog records. Check which JPEG was passed as stack leader, the requested placement, and the sequence of calls. | The visible selection and stack order, catalog persistence, metadata and collection membership after re-import, and whether the source files survive. |
 | Photo metadata and keywords | Check supported values such as rating, pick status, color label, and keyword add or remove operations. | Other metadata fields, sidecar writes, develop settings, and app-specific effects such as metadata retention. |
-| Catalog access and tasks | Check simulated read and write access rules, optional photo-reference checks, and task results. Follow the [Lightroom catalog access standard](LUA_STANDARDS.md#catalog-and-photo-access) when the mock allows a different behavior. Async tasks run synchronously in the mock. Polling tasks can [stop at the tenth sleep](MOCK_REFERENCE.md#task-timing), so assert the expected final effect. | Scheduling, concurrent activity, UI timing, real task cancellation, and behavior across Lightroom versions. |
+| Catalog access and tasks | Enable write-access enforcement to check task context and mutation gates. Test rollback and optional photo-reference checks. Async tasks run synchronously, and reaching the [simulated sleep limit](MOCK_REFERENCE.md#task-timing) fails the runner. Assert the expected final state. | Scheduling, concurrent activity, UI timing, real task cancellation, and behavior across Lightroom versions. |
 | Dialogs, files, and external commands | Record messages and confirmation requests, choose responses, simulate file existence, and verify the command a plugin asks Lightroom to run. | Real dialog layout and interaction, filesystem permissions and changes, external process execution, thumbnail generation, exports, and image rendering. |
 
-Coverage depends on the fixture and what it checks. For example, the mock records the position passed to `catalog:addPhoto`. It leaves the resulting visible stack order to Lightroom. Some stubs deliberately do less than the real API. The file move stub currently returns success without moving anything in the simulated file list.
+Coverage depends on the fixture and what it checks. The mock records the position passed to `catalog:addPhoto` and models stack membership, leader, and position for synthetic records. Lightroom determines actual visible stack order. Some stubs deliberately do less than the real API. The file move stub currently returns success without moving anything in the simulated file list.
 
 ## Add or repair a behavior
 
@@ -45,6 +45,14 @@ lua tests/check_mock.lua
 ```
 
 It loads the shared mock with `dofile("harness/lr_stubs.lua")` and prints `PASS: shared mock check`. Add direct assertions here when changing a shared method, or add a separate check beside it for a larger behavior. Run a direct check with Lua itself, since the plugin runner requires a completed plugin entry. Use the [mock reference](MOCK_REFERENCE.md) to set up an environment and override behavior.
+
+Changes to runner state or module loading can also exercise the runner fixture:
+
+```text
+lua run.lua tests/runner_fixture Run.lua tests/runner_fixture/check.lua
+```
+
+Use the same Docker command pattern from the quickstart for this fixture. It checks library and string-method isolation across entries and after an intentional error, and verifies the documented shared random and I/O state.
 
 ## Test the instructions with a first-time reader
 

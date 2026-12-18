@@ -26,15 +26,16 @@ Expected output:
 
 ```text
 Running plugin entry: examples/quickstart/RatePhoto.lrplugin/Run.lua
-PASS: consumer check (1 plugin entry run(s))
+Running plugin entry: examples/quickstart/RatePhoto.lrplugin/Run.lua
+PASS: consumer check (2 plugin entry run(s))
 ```
 
-The [included check](examples/quickstart/check.lua) creates two fake photo records, selects one in a simulated catalog, runs the [plugin's menu script](examples/quickstart/RatePhoto.lrplugin/Run.lua), and checks that only the selected photo gets three stars. The names `active.jpg` and `other.jpg` are placeholders. You do not need photo files or an open Lightroom catalog for this run.
+The [included check](examples/quickstart/check.lua) runs the [plugin's menu script](examples/quickstart/RatePhoto.lrplugin/Run.lua) with two selected photos and then with no selection. Only the active photo gets three stars in the first run. Both ratings stay unchanged in the second. The names `active.jpg` and `other.jpg` are placeholders. You do not need photo files or an open Lightroom catalog for this run.
 
 To see a failure, make a copy of `examples/quickstart/check.lua` as `examples/quickstart/check-failure.lua`. In the copy, change the expected active rating from `3` to `4`, and use the copied check as the last argument in the command. Start with the first error line above `stack traceback:`:
 
 ```text
-examples/quickstart/check-failure.lua:12: Active photo should get three stars
+examples/quickstart/check-failure.lua:13: Active photo should get three stars
 ```
 
 The check expected four stars but the plugin set three. That is an assertion failure, and the command exits with status 1. Edit the copy on your computer, then rerun the container to pick up the change. Rerun the original command to see it pass again.
@@ -60,7 +61,7 @@ With native Lua:
 lua "/path/to/lightroom-plugin-lab/run.lua" "/path/to/MyPlugin.lrplugin" "Run.lua" "/path/to/check.lua"
 ```
 
-The directly run entry has `_PLUGIN.path`. Pass that path into modules loaded with `require` if they need it. Here, a different self-contained script can be run explicitly if it meets the same filename and SDK constraints. Lightroom's menu registration, startup and export callbacks, and plug-in lifecycle need separate testing in the app. See the [runner and SDK limits](MOCK_REFERENCE.md#plugin-runtime).
+The directly run entry has `_PLUGIN.path`. Use it with `dofile` for production helpers as described in the [module-loading standard](LUA_STANDARDS.md#module-loading). The lab also supplies `require` for offline Lua, with optional explicit shared-module directories. Lightroom's menu registration, startup and export callbacks, and plug-in lifecycle need separate testing in the app. See the [runner and SDK limits](MOCK_REFERENCE.md#plugin-runtime).
 
 ## Troubleshoot a run
 
